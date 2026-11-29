@@ -36,13 +36,7 @@ internal sealed partial class UpdateCompilerOperation : IUpdateOperation
         // The SDK directory keeps its name, since Unity's MSBuild host only accepts an SDK
         // with the major version of its own runtime.
         //
-        var roslynDirectories = Directory.Exists(Path.Combine(editorSdkPath, "sdk"))
-            ? Directory.EnumerateDirectories(Path.Combine(editorSdkPath, "sdk"))
-                .Where(directory => UnitySdkDirectoryRegex().IsMatch(Path.GetFileName(directory)))
-                .Select(directory => Path.Combine("sdk", Path.GetFileName(directory), "Roslyn"))
-                .Where(directory => Directory.Exists(Path.Combine(editorSdkPath, directory)) || DirectoryLink.IsLink(Path.Combine(editorSdkPath, directory)))
-                .ToList()
-            : [];
+        var roslynDirectories = FindRoslynDirectories(editorSdkPath);
 
         if (roslynDirectories.Count == 0)
             throw new UpdateException($"Could not find the editor's compiler: {editorSdkPath} contains no SDK with a Roslyn directory.");
@@ -133,6 +127,51 @@ internal sealed partial class UpdateCompilerOperation : IUpdateOperation
         }
 
         return Task.CompletedTask;
+    }
+
+    public bool CanRestore => true;
+
+    public Task RestoreAsync(UpdateContext context)
+    {
+        var editorSdkPath = Path.Combine(context.EditorDataPath, "DotNetSdk");
+        var builtInSdkPath = Path.Combine(context.EditorDataPath, "BuiltInDotNetSdk", "DotNetSdk");
+        var linkFilePath = Path.Combine(context.EditorDataPath, ".dotnet-link");
+
+        RestoreLinkedSdk(editorSdkPath, builtInSdkPath);
+
+        var roslynDirectories = FindRoslynDirectories(editorSdkPath);
+        var isLinked = File.Exists(linkFilePath) || roslynDirectories.Any(directory => DirectoryLink.IsLink(Path.Combine(editorSdkPath, directory)) || DirectoryLink.IsLink(Path.Combine(editorSdkPath, directory, "bincore")));
+
+        try
+        {
+            foreach (var directory in roslynDirectories)
+                RestoreCompiler(Path.Combine(editorSdkPath, directory), Path.Combine(builtInSdkPath, directory));
+
+            if (Directory.Exists(DotNetRoot.GetRuntimesDirectory(editorSdkPath)))
+                RemoveRuntimeLinks(editorSdkPath);
+
+            File.Delete(linkFilePath);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new UpdateException($"Could not put the editor's compiler back: {e.Message} Make sure the editor and the processes it leaves behind (VBCSCompiler, dotnet) are not running.");
+        }
+
+        if (isLinked)
+            Console.WriteLine($"Restored the C# compiler the editor shipped with in {editorSdkPath}.");
+
+        return Task.CompletedTask;
+    }
+
+    private static List<string> FindRoslynDirectories(string editorSdkPath)
+    {
+        return Directory.Exists(Path.Combine(editorSdkPath, "sdk"))
+            ? Directory.EnumerateDirectories(Path.Combine(editorSdkPath, "sdk"))
+                .Where(directory => UnitySdkDirectoryRegex().IsMatch(Path.GetFileName(directory)))
+                .Select(directory => Path.Combine("sdk", Path.GetFileName(directory), "Roslyn"))
+                .Where(directory => Directory.Exists(Path.Combine(editorSdkPath, directory)) || DirectoryLink.IsLink(Path.Combine(editorSdkPath, directory)))
+                .ToList()
+            : [];
     }
 
     // The pattern Unity uses to find its SDK (BeeScriptCompilation.RoslynPath).

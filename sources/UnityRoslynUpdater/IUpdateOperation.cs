@@ -8,5 +8,14 @@ internal interface IUpdateOperation
     /// </summary>
     string? GetUnsupportedReason(UpdateContext context) => null;
 
+    /// <summary>Whether the operation is only applied when it is asked for by name.</summary>
+    bool IsOptIn => false;
+
+    /// <summary>Whether <see cref="RestoreAsync"/> undoes the operation.</summary>
+    bool CanRestore => false;
+
     Task ExecuteAsync(UpdateContext context);
+
+    /// <summary>Puts back what the editor shipped with.</summary>
+    Task RestoreAsync(UpdateContext context) => throw new NotSupportedException();
 }
