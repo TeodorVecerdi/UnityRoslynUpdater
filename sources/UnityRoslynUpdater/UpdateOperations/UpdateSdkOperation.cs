@@ -31,46 +31,18 @@ internal sealed class UpdateSdkOperation : IUpdateOperation
     {
         var path = Path.Combine(context.EditorDataPath, name);
         var builtInPath = Path.Combine(context.EditorDataPath, "BuiltInDotNetSdk", name);
-        var directory = new DirectoryInfo(path);
+        var isLink = DirectoryLink.IsLink(path);
 
-        if (directory.LinkTarget is not null)
+        if (!Directory.Exists(builtInPath) && (isLink || !Directory.Exists(path)))
         {
-            // The directory IS a symbolic link, meaning we have most likely
-            // patched this installation previously. We'll delete the link so
-            // it can be updated. (A link whose target didn't exist when it was
-            // created may be a file link rather than a directory link.)
-            if (directory.Attributes.HasFlag(FileAttributes.Directory))
-                directory.Delete();
-            else
-                File.Delete(path);
-        }
-        else if (directory.Exists)
-        {
-            // The directory is not a symbolic link, so either we haven't patched
-            // this Unity installation yet, or it was repaired since. We'll move the
-            // directory into the BuiltInDotNetSdk directory, replacing any older
-            // copy from a previous run, so the symbolic link can be created.
-            if (Directory.Exists(builtInPath))
-                Directory.Delete(builtInPath, recursive: true);
+            // Unity doesn't ship with this directory, so there's nothing to redirect.
+            // Older versions of this tool created such links anyway, so remove them.
+            if (isLink)
+                DirectoryLink.Remove(path);
 
-            Directory.CreateDirectory(Path.GetDirectoryName(builtInPath)!);
-            Directory.Move(path, builtInPath);
-        }
-
-        // Unity doesn't ship with this directory, so there's nothing to redirect.
-        // (Older versions of this tool created such links anyway; they were removed above.)
-        if (!Directory.Exists(builtInPath))
             return;
+        }
 
-        try
-        {
-            Directory.CreateSymbolicLink(path, target);
-        }
-        catch
-        {
-            // Don't leave the editor without the directory.
-            Directory.Move(builtInPath, path);
-            throw;
-        }
+        DirectoryLink.Replace(path, builtInPath, target);
     }
 }
