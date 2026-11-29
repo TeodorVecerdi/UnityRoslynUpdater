@@ -20,7 +20,7 @@ By default, every operation that applies to the editor is applied. Use `--only` 
 Operation | Description
 -|-
 `sdk` | Links the editor to the newest .NET SDK installed on the machine (or the one selected with `--sdk`). Unity 6 and earlier only.
-`compiler` | Links only the editor's C# compiler to the one of the newest .NET SDK installed on the machine (or the one selected with `--sdk`). Unity 7 and later only, see [Unity 7](#unity-7).
+`compiler` | Links only the editor's C# compiler, and the MSBuild task that runs it, to those of the newest .NET SDK installed on the machine (or the one selected with `--sdk`). Unity 7 and later only, see [Unity 7](#unity-7).
 `source-generator` | Patches Unity's source generator so scripts using file-scoped namespaces are mapped to their classes.
 `assemblies` | Patches Unity assemblies for compatibility with newer C# versions. Unity 6 and earlier only.
 `docs` | Downloads missing BCL documentation for IntelliSense.
@@ -55,16 +55,19 @@ Unity 7 runs on .NET and ships with its own .NET SDK, which it uses for more tha
 
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor"`
 
-* `Editor\Data\DotNetSdk\sdk\<version>\Roslyn\bincore` is linked to the compiler of the selected SDK. The directory Unity shipped with is moved to `Editor\Data\BuiltInDotNetSdk`.
+* `Editor\Data\DotNetSdk\sdk\<version>\Roslyn` is linked to the same directory of the selected SDK. It holds the compiler (`bincore`) and the MSBuild task that runs it. The directory Unity shipped with is moved to `Editor\Data\BuiltInDotNetSdk`.
+* When Unity's MSBuild can't run the MSBuild task of the selected SDK, only `Roslyn\bincore` is linked, and the tool says so. Scripts compile as usual, but not in Unity's [MSBuild compilation mode](#msbuild-compilation-mode).
 * A compiler only starts on the .NET runtime of the SDK it comes from, or a later one, and Unity starts it with its own `dotnet.exe`. When Unity's runtime is too old for the compiler, the runtime it needs is linked into `Editor\Data\DotNetSdk\shared\Microsoft.NETCore.App`, next to Unity's.
 * Unity's own tools keep running on the runtime Unity shipped with. To guarantee that, a runtime is only linked when its major or minor version is newer than Unity's: a newer patch of the same version would be picked up by every tool. Unity 7000.0 ships with .NET 10.0, so the .NET 11 runtime has to be installed, also when selecting a newer .NET 10 SDK with `--sdk`.
 
-Close the editor before running the tool, and run it again after updating or removing the .NET SDK or runtime it linked to. The selected SDK stays in use until then.
+Close the editor before running the tool, and run it again after updating or removing the .NET SDK or runtime it linked to. The selected SDK stays in use until then. If the tool can't move the directory, a compiler server (`VBCSCompiler`) or MSBuild node (`dotnet`) that the editor left behind is still running.
+
+Unity doesn't notice that its compiler changed. Scripts that were already compiled are not compiled again until they change, and assemblies of packages are also restored from Unity's shared compile caches. To have everything compiled by the new compiler, delete the `Library\Bee` and `Library\MSBuild` directories of the project, and `%LOCALAPPDATA%\Unity\Caches\bee` and `%LOCALAPPDATA%\Unity\Caches\msbuild`.
 
 ## Using C# 15
 Since Unity 7 compiles with `-langversion:latest`, linking the compiler of the .NET 11 SDK makes C# 15 the language version of every assembly, including Unity's packages. No `csc.rsp` is needed.
 
-Scripts that were already compiled are not compiled again until they change. Delete the `Library/Bee` directory of a project to recompile all of them with the new compiler.
+The compiler of a .NET 10 SDK keeps `latest` at C# 14. The one of .NET SDK 10.0.403 (Roslyn 5.9) does know the C# 15 features (unions, closed hierarchies, extension indexers, labeled `break` and `continue`), as preview features: enable them per assembly with `-langversion:preview` in `csc.rsp`. This also enables whatever else is in preview in that compiler, such as stricter rules for `unsafe` code.
 
 Some C# 15 features need types that .NET 10 doesn't have. Until they are available, declare them in your own code:
 
@@ -73,7 +76,14 @@ Feature | Types
 Union types | `System.Runtime.CompilerServices.UnionAttribute`, `System.Runtime.CompilerServices.IUnion`
 Closed hierarchies | `System.Runtime.CompilerServices.IsClosedTypeAttribute`
 
-**NOTE**: Unity's experimental MSBuild compilation mode doesn't work with a linked compiler. It keeps using the MSBuild task of Unity's own SDK, which fails the build when the compiler it starts has a different version (`server reports different hash version than build task`).
+## MSBuild Compilation Mode
+In Unity's experimental MSBuild compilation mode, scripts are compiled by the compiler's MSBuild task, running in the MSBuild of Unity's own SDK. Task and compiler have to be of the same version: the compiler server rejects any other task, which fails the build with `server reports different hash version than build task`. So this mode only works when the tool could link the task as well.
+
+Unity 7000.0 ships with .NET SDK 10.0.303 (MSBuild 18.6). The MSBuild task of the .NET 11 SDK needs a newer MSBuild (it runs in the 18.9 of .NET SDK 10.0.403), so it can't be linked. Select a .NET 10 SDK instead, whose C# 15 support is described above:
+
+`UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --sdk 10`
+
+In this mode Unity compiles with C# 9 unless a project sets `LangVersion`, and projects that target .NET Standard 2.1 also need `System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute` for closed hierarchies.
 
 # Language Support
 * Working
