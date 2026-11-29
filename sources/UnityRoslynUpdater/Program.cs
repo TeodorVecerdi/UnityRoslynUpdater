@@ -3,6 +3,7 @@ using UnityRoslynUpdater;
 (string Name, IUpdateOperation Operation)[] operations =
 [
     ("sdk", new UpdateSdkOperation()),
+    ("compiler", new UpdateCompilerOperation()),
     ("source-generator", new PatchSourceGeneratorOperation()),
     ("assemblies", new PatchUnityAssembliesOperation()),
     ("docs", new DownloadBclDocumentationOperation()),
