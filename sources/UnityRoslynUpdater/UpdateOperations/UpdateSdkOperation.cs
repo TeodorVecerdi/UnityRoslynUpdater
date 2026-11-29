@@ -2,6 +2,16 @@ namespace UnityRoslynUpdater;
 
 internal sealed class UpdateSdkOperation : IUpdateOperation
 {
+    public string? GetUnsupportedReason(UpdateContext context)
+    {
+        // Linking DotNetSdk to the system .NET install replaces everything Unity 7 gets from it,
+        // not just the compiler: the runtime that Bee, the ILPP runner, Burst and the API updater
+        // run on, MSBuild, and the reference pack that scripts are compiled against.
+        return context.IsUnity7OrLater
+            ? "The 'sdk' operation is not supported for Unity 7 and later. It links the editor's whole .NET SDK to the one installed on the machine, but these editors need the SDK they ship with for their own tools and reference assemblies. Use the 'compiler' operation instead, which only replaces the C# compiler."
+            : null;
+    }
+
     public Task ExecuteAsync(UpdateContext context)
     {
         var sdk = context.Sdk;

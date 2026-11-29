@@ -70,13 +70,28 @@ var context = new UpdateContext
 
 try
 {
+    var selectedOperations = new List<IUpdateOperation>();
+
     foreach (var (name, operation) in operations)
     {
         if ((only is not null && !only.Contains(name)) || skip.Contains(name))
             continue;
 
-        await operation.ExecuteAsync(context);
+        // Which operations apply depends on the editor. One that doesn't apply is left out
+        // by default, but asking for it by name is an error, reported before anything changes.
+        if (operation.GetUnsupportedReason(context) is { } reason)
+        {
+            if (only is not null)
+                throw new UpdateException(reason);
+
+            continue;
+        }
+
+        selectedOperations.Add(operation);
     }
+
+    foreach (var operation in selectedOperations)
+        await operation.ExecuteAsync(context);
 }
 catch (UpdateException e)
 {
