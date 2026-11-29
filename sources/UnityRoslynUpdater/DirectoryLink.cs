@@ -44,7 +44,7 @@ internal static class DirectoryLink
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                throw new UpdateException($"Could not move {path} to {builtInPath}: {e.Message} Make sure the editor and its compiler server (VBCSCompiler) are not running.");
+                throw new UpdateException($"Could not move {path} to {builtInPath}: {e.Message} Make sure the editor and the processes it leaves behind (VBCSCompiler, dotnet) are not running.");
             }
         }
 

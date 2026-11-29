@@ -28,22 +28,23 @@ internal sealed partial class UpdateCompilerOperation : IUpdateOperation
         RestoreLinkedSdk(editorSdkPath, builtInSdkPath);
 
         //
-        // Unity compiles with <first SDK in DotNetSdk/sdk>/Roslyn/bincore/csc.dll, started with
-        // its own DotNetSdk/dotnet.exe. Only that directory is linked to the selected SDK, and
-        // the SDK directory keeps its name:
-        // * Unity's MSBuild host only accepts an SDK with the major version of its own runtime.
-        // * The rest of the Roslyn directory holds the compiler's MSBuild task and targets,
-        //   which are loaded by the editor's MSBuild and stop working when they are newer
-        //   than it is.
+        // Unity finds the compiler in the Roslyn directory of the SDK in DotNetSdk/sdk:
+        // * Bee starts Roslyn/bincore/csc.dll with the editor's dotnet.exe.
+        // * The MSBuild compilation mode runs the compiler's MSBuild task, which is in the
+        //   Roslyn directory itself and starts the compiler in Roslyn/bincore.
         //
-        var compilerDirectories = Directory.Exists(Path.Combine(editorSdkPath, "sdk"))
+        // The SDK directory keeps its name, since Unity's MSBuild host only accepts an SDK
+        // with the major version of its own runtime.
+        //
+        var roslynDirectories = Directory.Exists(Path.Combine(editorSdkPath, "sdk"))
             ? Directory.EnumerateDirectories(Path.Combine(editorSdkPath, "sdk"))
-                .Where(directory => UnitySdkDirectoryRegex().IsMatch(Path.GetFileName(directory)) && Directory.Exists(Path.Combine(directory, "Roslyn")))
-                .Select(directory => Path.Combine("sdk", Path.GetFileName(directory), "Roslyn", "bincore"))
+                .Where(directory => UnitySdkDirectoryRegex().IsMatch(Path.GetFileName(directory)))
+                .Select(directory => Path.Combine("sdk", Path.GetFileName(directory), "Roslyn"))
+                .Where(directory => Directory.Exists(Path.Combine(editorSdkPath, directory)) || DirectoryLink.IsLink(Path.Combine(editorSdkPath, directory)))
                 .ToList()
             : [];
 
-        if (compilerDirectories.Count == 0)
+        if (roslynDirectories.Count == 0)
             throw new UpdateException($"Could not find the editor's compiler: {editorSdkPath} contains no SDK with a Roslyn directory.");
 
         var bundledRuntimes = DotNetRoot.EnumerateRuntimes(editorSdkPath).Where(runtime => !DirectoryLink.IsLink(runtime.Location)).ToList();
@@ -51,12 +52,13 @@ internal sealed partial class UpdateCompilerOperation : IUpdateOperation
         if (bundledRuntimes.Count == 0)
             throw new UpdateException($"Could not find the editor's .NET runtime in {DotNetRoot.GetRuntimesDirectory(editorSdkPath)}.");
 
-        var compilerPath = Path.Combine(sdk.Location, "Roslyn", "bincore");
+        var roslynPath = Path.Combine(sdk.Location, "Roslyn");
         var runtime = SelectRuntime(sdk, dotNetRoot, bundledRuntimes);
 
         // A file denoting which SDK the compiler is currently linked to.
         var linkFilePath = Path.Combine(context.EditorDataPath, ".dotnet-link");
         string compilerVersion;
+        string? buildTaskError;
 
         // Nothing was changed up to here (other than undoing the 'sdk' operation).
         RemoveRuntimeLinks(editorSdkPath);
@@ -66,16 +68,41 @@ internal sealed partial class UpdateCompilerOperation : IUpdateOperation
             if (runtime is not null)
                 LinkRuntime(editorSdkPath, runtime);
 
-            foreach (var directory in compilerDirectories)
-                DirectoryLink.Replace(Path.Combine(editorSdkPath, directory), Path.Combine(builtInSdkPath, directory), compilerPath);
+            // Start from the directories the editor shipped with, whatever a previous run linked.
+            foreach (var directory in roslynDirectories)
+                RestoreCompiler(Path.Combine(editorSdkPath, directory), Path.Combine(builtInSdkPath, directory));
 
-            compilerVersion = GetCompilerVersion(editorSdkPath, Path.Combine(editorSdkPath, compilerDirectories[0]));
+            //
+            // The whole Roslyn directory is linked when the editor's MSBuild can run the MSBuild
+            // task of the selected SDK. Task and compiler then come from the same SDK, which the
+            // compiler server insists on: it rejects a task of another version, failing the build.
+            //
+            foreach (var directory in roslynDirectories)
+                DirectoryLink.Replace(Path.Combine(editorSdkPath, directory), Path.Combine(builtInSdkPath, directory), roslynPath);
+
+            buildTaskError = CheckBuildTask(editorSdkPath);
+
+            if (buildTaskError is not null)
+            {
+                //
+                // The task needs a newer MSBuild than the editor has (the one of SDK 11 does, for
+                // the MSBuild 18.6 of Unity 7000.0). Only the compiler is linked then, which is all
+                // that Bee uses. The MSBuild compilation mode doesn't work in this state.
+                //
+                foreach (var directory in roslynDirectories)
+                {
+                    DirectoryLink.Restore(Path.Combine(editorSdkPath, directory), Path.Combine(builtInSdkPath, directory));
+                    DirectoryLink.Replace(Path.Combine(editorSdkPath, directory, "bincore"), Path.Combine(builtInSdkPath, directory, "bincore"), Path.Combine(roslynPath, "bincore"));
+                }
+            }
+
+            compilerVersion = GetCompilerVersion(editorSdkPath, Path.Combine(editorSdkPath, roslynDirectories[0], "bincore"));
         }
         catch (UpdateException e)
         {
             // Don't leave the editor with a compiler that doesn't start.
-            foreach (var directory in compilerDirectories)
-                DirectoryLink.Restore(Path.Combine(editorSdkPath, directory), Path.Combine(builtInSdkPath, directory));
+            foreach (var directory in roslynDirectories)
+                RestoreCompiler(Path.Combine(editorSdkPath, directory), Path.Combine(builtInSdkPath, directory), throwIfMissing: false);
 
             RemoveRuntimeLinks(editorSdkPath);
             File.Delete(linkFilePath);
@@ -87,7 +114,24 @@ internal sealed partial class UpdateCompilerOperation : IUpdateOperation
         if (runtime is not null)
             Console.WriteLine($"Linked .NET runtime {runtime.Name} for the compiler. The editor's own tools keep using {string.Join(", ", bundledRuntimes.Select(r => r.Name))}.");
 
-        Console.WriteLine($"Linked the C# compiler to .NET SDK at {sdk.Location} (compiler version {compilerVersion})");
+        if (buildTaskError is null)
+        {
+            Console.WriteLine($"Linked the C# compiler and its MSBuild task to .NET SDK at {sdk.Location} (compiler version {compilerVersion})");
+        }
+        else
+        {
+            var editorSdkVersions = string.Join(", ", roslynDirectories.Select(directory => Path.GetFileName(Path.GetDirectoryName(directory))));
+
+            Console.WriteLine($"Linked the C# compiler to .NET SDK at {sdk.Location} (compiler version {compilerVersion})");
+            Console.WriteLine(
+                $"""
+                The MSBuild task of this SDK does not run in the editor's MSBuild, so the editor keeps its own task:
+                  {buildTaskError}
+                Unity's MSBuild compilation mode does not work in this state, because the compiler server rejects a task of another version. To use that mode, select an SDK closer to the editor's own ({editorSdkVersions}) with --sdk.
+                """
+            );
+        }
+
         return Task.CompletedTask;
     }
 
@@ -197,22 +241,114 @@ internal sealed partial class UpdateCompilerOperation : IUpdateOperation
         }
     }
 
+    /// <summary>
+    /// Puts back the Roslyn directory the editor shipped with, whether a previous run linked the
+    /// whole directory or only the compiler in it.
+    /// </summary>
+    private static void RestoreCompiler(string roslynPath, string builtInRoslynPath, bool throwIfMissing = true)
+    {
+        if (DirectoryLink.IsLink(roslynPath))
+            DirectoryLink.Restore(roslynPath, builtInRoslynPath);
+        else if (DirectoryLink.IsLink(Path.Combine(roslynPath, "bincore")))
+            DirectoryLink.Restore(Path.Combine(roslynPath, "bincore"), Path.Combine(builtInRoslynPath, "bincore"));
+
+        if (throwIfMissing && !Directory.Exists(Path.Combine(roslynPath, "bincore")))
+            throw new UpdateException($"The compiler the editor shipped with was not found in {roslynPath} or {builtInRoslynPath}. Repair the Unity installation and run this tool again.");
+    }
+
+    /// <summary>
+    /// Runs the compiler's MSBuild task in the editor's MSBuild, as Unity's MSBuild compilation
+    /// mode does. Returns null if that works, or the error if it doesn't.
+    /// </summary>
+    private static string? CheckBuildTask(string editorSdkPath)
+    {
+        var packsPath = Path.Combine(editorSdkPath, "packs", DotNetRoot.RuntimeName + ".Ref");
+        var reference = Directory.Exists(packsPath)
+            ? Directory.EnumerateFiles(packsPath, "System.Runtime.dll", SearchOption.AllDirectories).FirstOrDefault()
+            : null;
+
+        if (reference is null)
+            return $"The task could not be tried, because the editor has no .NET reference pack in {packsPath}.";
+
+        var directory = Directory.CreateTempSubdirectory("UnityRoslynUpdater-").FullName;
+
+        try
+        {
+            // The compiler server is left out of it: it would keep running after the check.
+            File.WriteAllText(Path.Combine(directory, "Check.cs"), "class Check { }");
+            File.WriteAllText(Path.Combine(directory, "Check.proj"),
+                $"""
+                <Project>
+                  <UsingTask TaskName="Microsoft.CodeAnalysis.BuildTasks.Csc" AssemblyFile="$(MSBuildToolsPath)\Roslyn\Microsoft.Build.Tasks.CodeAnalysis.dll" />
+                  <Target Name="Check">
+                    <Csc Sources="Check.cs" OutputAssembly="Check.dll" TargetType="library" NoConfig="true" NoStandardLib="true" References="{System.Security.SecurityElement.Escape(reference)}" UseSharedCompilation="false" />
+                  </Target>
+                </Project>
+                """
+            );
+
+            var (exitCode, output, error) = RunEditorDotNet(editorSdkPath, directory, "msbuild", "Check.proj", "-nologo", "-verbosity:quiet", "-nodeReuse:false", "-noAutoResponse");
+
+            if (exitCode == 0)
+                return null;
+
+            // MSBuild reports a task that can't run as "The task failed unexpectedly", followed by the exception.
+            var lines = (output + Environment.NewLine + error).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var message = lines.FirstOrDefault(line => line.Contains("Exception: "))
+                ?? lines.FirstOrDefault(line => line.Contains("error", StringComparison.OrdinalIgnoreCase))
+                ?? lines.FirstOrDefault()
+                ?? $"MSBuild exited with code {exitCode}.";
+
+            // Leave out the location in the temporary project.
+            return message.Contains(": error ") ? message[(message.IndexOf(": error ") + 2)..] : message;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // A leftover directory in the temporary folder is not worth failing for.
+            }
+        }
+    }
+
     /// <summary>Starts the compiler the way Unity does, to make sure that it runs.</summary>
     private static string GetCompilerVersion(string editorSdkPath, string compilerDirectory)
+    {
+        var (exitCode, output, error) = RunEditorDotNet(editorSdkPath, null, "exec", Path.Combine(compilerDirectory, "csc.dll"), "-version");
+
+        if (exitCode != 0)
+            throw new UpdateException($"The compiler of the selected .NET SDK does not start with the editor's dotnet.exe:{Environment.NewLine}{error.Trim()}");
+
+        return output.Trim();
+    }
+
+    /// <summary>Runs the editor's dotnet.exe with the environment that Unity gives it.</summary>
+    private static (int ExitCode, string Output, string Error) RunEditorDotNet(string editorSdkPath, string? workingDirectory, params ReadOnlySpan<string> arguments)
     {
         var startInfo = new ProcessStartInfo(Path.Combine(editorSdkPath, "dotnet.exe"))
         {
             CreateNoWindow = true,
             RedirectStandardError = true,
             RedirectStandardOutput = true,
-            UseShellExecute = false
+            UseShellExecute = false,
+            WorkingDirectory = workingDirectory ?? string.Empty
         };
 
-        startInfo.ArgumentList.Add("exec");
-        startInfo.ArgumentList.Add(Path.Combine(compilerDirectory, "csc.dll"));
-        startInfo.ArgumentList.Add("-version");
+        foreach (var argument in arguments)
+            startInfo.ArgumentList.Add(argument);
+
         startInfo.Environment["DOTNET_ROOT"] = editorSdkPath;
+        startInfo.Environment["DOTNET_HOST_PATH"] = startInfo.FileName;
         startInfo.Environment["DOTNET_MULTILEVEL_LOOKUP"] = "0";
+
+        // Keep the .NET CLI from printing its welcome text and from keeping processes around.
+        startInfo.Environment["DOTNET_NOLOGO"] = "1";
+        startInfo.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        startInfo.Environment["MSBUILDDISABLENODEREUSE"] = "1";
 
         try
         {
@@ -220,11 +356,7 @@ internal sealed partial class UpdateCompilerOperation : IUpdateOperation
             var error = process.StandardError.ReadToEndAsync();
             var output = process.StandardOutput.ReadToEnd();
             process.WaitForExit();
-
-            if (process.ExitCode != 0)
-                throw new UpdateException($"The compiler of the selected .NET SDK does not start with the editor's dotnet.exe:{Environment.NewLine}{error.Result.Trim()}");
-
-            return output.Trim();
+            return (process.ExitCode, output, error.Result);
         }
         catch (System.ComponentModel.Win32Exception e)
         {
