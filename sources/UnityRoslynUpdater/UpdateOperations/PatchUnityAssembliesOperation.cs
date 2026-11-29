@@ -7,6 +7,19 @@ namespace UnityRoslynUpdater;
 
 internal sealed class PatchUnityAssembliesOperation : IUpdateOperation
 {
+    public string? GetUnsupportedReason(UpdateContext context)
+    {
+        // The patches let an editor built for an old compiler work with a newer one. Unity 7
+        // compiles everything with a current compiler and the latest language version out of
+        // the box, so the NativeArray conversions behave the same with a linked compiler as
+        // with the built-in one. The 'compiler' operation also doesn't change the directory
+        // Unity finds the compiler in, so FixRoslynSdkSelection has nothing to fix (and with
+        // --sdk it would make Unity look for a directory that doesn't exist).
+        return context.IsUnity7OrLater
+            ? "The 'assemblies' operation is not supported for Unity 7 and later, which doesn't need its patches."
+            : null;
+    }
+
     public Task ExecuteAsync(UpdateContext context)
     {
         Console.WriteLine("Processing Unity libraries...");

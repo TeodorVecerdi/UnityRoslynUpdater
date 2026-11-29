@@ -15,25 +15,33 @@ Pass the Unity editor path to `UnityRoslynUpdater.exe`:
 For example: `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\2022.3.8f1\Editor"`
 
 ## Selecting Operations
-By default, every operation is applied. Use `--only` or `--skip` with a comma-separated list of operation names to change that (the editor path can be omitted to select it interactively):
+By default, every operation that applies to the editor is applied. Use `--only` or `--skip` with a comma-separated list of operation names to change that (the editor path can be omitted to select it interactively):
 
 Operation | Description
 -|-
-`sdk` | Links the editor to the newest .NET SDK installed on the machine (or the one selected with `--sdk`).
+`sdk` | Links the editor to the newest .NET SDK installed on the machine (or the one selected with `--sdk`). Unity 6 and earlier only.
+`compiler` | Links only the editor's C# compiler, and the MSBuild task that runs it, to those of the newest .NET SDK installed on the machine (or the one selected with `--sdk`). Unity 7 and later only, see [Unity 7](#unity-7).
 `source-generator` | Patches Unity's source generator so scripts using file-scoped namespaces are mapped to their classes.
-`assemblies` | Patches Unity assemblies for compatibility with newer C# versions.
+`assemblies` | Patches Unity assemblies for compatibility with newer C# versions. Unity 6 and earlier only.
 `docs` | Downloads missing BCL documentation for IntelliSense.
+`msbuild` | Makes Unity's MSBuild compilation mode compile against .NET and with the latest C# version by default. Unity 7 and later only, and only applied when asked for with `--only`, see [MSBuild Compilation Mode](#msbuild-compilation-mode).
 
 For example, to only fix file-scoped namespace support on an editor that already ships a recent enough compiler:
 
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a7\Editor" --only source-generator`
+
+Asking for an operation that doesn't apply to the editor (such as `--only sdk` for Unity 7) is an error.
+
+`--restore` undoes the `compiler` and `msbuild` operations instead of applying them (both, or the ones selected with `--only`), which puts back what Unity shipped with:
+
+`UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --restore`
 
 ## Selecting an SDK
 By default, the editor is linked to the newest .NET SDK installed on the machine, including prereleases. Use `--sdk` with a full version or a prefix of one to pick a specific SDK instead (the newest match is used):
 
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\6000.7.0b3\Editor" --sdk 10.0`
 
-The selected SDK stays in use until the tool is run again, even if newer SDKs are installed. Without `--sdk`, Unity 6.5+ editors always use the newest installed SDK.
+The selected SDK stays in use until the tool is run again, even if newer SDKs are installed. Without `--sdk`, Unity 6.5+ editors linked with the `sdk` operation always use the newest installed SDK.
 
 # Usage
 After updating the Roslyn compiler, newer C# language versions are available but not enabled by default. To enable them, you must explicitly opt in for each assembly definition in your project.
@@ -44,6 +52,48 @@ Create a `csc.rsp` file in the same directory as your assembly definition (`.asm
 ```
 
 **NOTE**: Version 2.0.24 or later of the `com.unity.ide.visualstudio` package is required for the language version specified in `csc.rsp` to be reflected in the generated `.csproj` files.
+
+Unity 7 doesn't need this: it compiles every assembly with the latest language version of its compiler.
+
+# Unity 7
+Unity 7 runs on .NET and ships with its own .NET SDK, which it uses for more than compiling scripts: its build tools (Bee, the IL post-processor runner, Burst, the API updater) run on that SDK's runtime, and scripts are compiled against its reference assemblies. Linking the whole SDK to the one installed on the machine would replace all of that, so the `sdk` operation is refused for these editors. The `compiler` operation is applied instead, which only replaces the C# compiler:
+
+`UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor"`
+
+* `Editor\Data\DotNetSdk\sdk\<version>\Roslyn` is linked to the same directory of the selected SDK. It holds the compiler (`bincore`) and the MSBuild task that runs it. The directory Unity shipped with is moved to `Editor\Data\BuiltInDotNetSdk`.
+* When Unity's MSBuild can't run the MSBuild task of the selected SDK, only `Roslyn\bincore` is linked, and the tool says so. Scripts compile as usual, but not in Unity's [MSBuild compilation mode](#msbuild-compilation-mode).
+* A compiler only starts on the .NET runtime of the SDK it comes from, or a later one, and Unity starts it with its own `dotnet.exe`. When Unity's runtime is too old for the compiler, the runtime it needs is linked into `Editor\Data\DotNetSdk\shared\Microsoft.NETCore.App`, next to Unity's.
+* Unity's own tools keep running on the runtime Unity shipped with. To guarantee that, a runtime is only linked when its major or minor version is newer than Unity's: a newer patch of the same version would be picked up by every tool. Unity 7000.0 ships with .NET 10.0, so the .NET 11 runtime has to be installed, also when selecting a newer .NET 10 SDK with `--sdk`.
+
+Close the editor before running the tool, and run it again after updating or removing the .NET SDK or runtime it linked to. The selected SDK stays in use until then. If the tool can't move the directory, a compiler server (`VBCSCompiler`) or MSBuild node (`dotnet`) that the editor left behind is still running.
+
+Unity doesn't notice that its compiler changed. Scripts that were already compiled are not compiled again until they change, and assemblies of packages are also restored from Unity's shared compile caches. To have everything compiled by the new compiler, delete the `Library\Bee` and `Library\MSBuild` directories of the project, and `%LOCALAPPDATA%\Unity\Caches\bee` and `%LOCALAPPDATA%\Unity\Caches\msbuild`.
+
+## Using C# 15
+Since Unity 7 compiles with `-langversion:latest`, linking the compiler of the .NET 11 SDK makes C# 15 the language version of every assembly, including Unity's packages. No `csc.rsp` is needed.
+
+The compiler of a .NET 10 SDK keeps `latest` at C# 14. The one of .NET SDK 10.0.403 (Roslyn 5.9) does know the C# 15 features (unions, closed hierarchies, extension indexers, labeled `break` and `continue`), as preview features: enable them per assembly with `-langversion:preview` in `csc.rsp`. This also enables whatever else is in preview in that compiler, such as stricter rules for `unsafe` code.
+
+Some C# 15 features need types that .NET 10 doesn't have. Until they are available, declare them in your own code:
+
+Feature | Types
+-|-
+Union types | `System.Runtime.CompilerServices.UnionAttribute`, `System.Runtime.CompilerServices.IUnion`
+Closed hierarchies | `System.Runtime.CompilerServices.IsClosedTypeAttribute`
+
+## MSBuild Compilation Mode
+In Unity's experimental MSBuild compilation mode, scripts are compiled by the compiler's MSBuild task, running in the MSBuild of Unity's own SDK. Task and compiler have to be of the same version: the compiler server rejects any other task, which fails the build with `server reports different hash version than build task`. So this mode only works when the tool could link the task as well.
+
+Unity 7000.0 ships with .NET SDK 10.0.303 (MSBuild 18.6). The MSBuild task of the .NET 11 SDK needs a newer MSBuild (it runs in the 18.9 of .NET SDK 10.0.403), so it can't be linked. Select a .NET 10 SDK instead, whose C# 15 support is described above:
+
+`UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --sdk 10`
+
+### Compiling Against .NET
+In Unity 7000.0, this mode compiles every project against .NET Standard 2.1 and with C# 9, whatever the API compatibility level of the project is: packages are pinned to .NET Standard 2.1, and the `ProjectSettings\enablelastdotnet.config` switch for the other projects has no effect. Scripts and packages that need .NET 10 or a newer C# version don't compile. The `msbuild` operation changes these defaults to the .NET version of the editor (`net10.0`) and to `latest`, which is how the default pipeline compiles a project with the .NET API compatibility level. A project that sets `TargetFramework` or `LangVersion` itself keeps its own.
+
+`UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --only compiler,msbuild --sdk 10`
+
+The defaults are those of the MSBuild SDKs `Unity.Sdk` and `Unity.EntryPoint.Sdk`, which Unity ships as NuGet packages in `Editor\Data\MSBuild\sdk-nugets`. The operation doesn't change these packages. It adds patched copies with a higher version next to them (`1.0.128.959536204` next to `1.0.128`), because NuGet extracts a version of a package only once into its global packages folder, and would keep using a copy of the original that it extracted earlier. Unity pins the highest version it finds in the `global.json` of a project the next time it compiles, so that file changes along with the editor. The version is derived from the patched content: the same packages patched by the same version of this tool get the same version on every machine.
 
 # Language Support
 * Working

@@ -8,8 +8,41 @@ internal sealed record DotNetSdk(string Location, SemanticVersion Version)
     public string Name => Path.GetFileName(Location);
 }
 
+internal sealed record DotNetRuntime(string Location, SemanticVersion Version)
+{
+    public string Name => Path.GetFileName(Location);
+}
+
 internal sealed class DotNetRoot
 {
+    /// <summary>The name of the shared framework that is the .NET runtime itself.</summary>
+    public const string RuntimeName = "Microsoft.NETCore.App";
+
+    public static string GetRuntimesDirectory(string root)
+    {
+        return Path.Combine(root, "shared", RuntimeName);
+    }
+
+    public static IEnumerable<DotNetRuntime> EnumerateRuntimes(string root)
+    {
+        var runtimesDirectory = GetRuntimesDirectory(root);
+
+        if (!Directory.Exists(runtimesDirectory))
+            yield break;
+
+        foreach (string directory in Directory.EnumerateDirectories(runtimesDirectory))
+        {
+            if (!SemanticVersion.TryParse(Path.GetFileName(directory), out SemanticVersion? version))
+                continue;
+
+            // Skip directories left behind by an uninstalled runtime, and links to one.
+            if (!File.Exists(Path.Combine(directory, RuntimeName + ".deps.json")))
+                continue;
+
+            yield return new DotNetRuntime(Path.GetFullPath(directory), version);
+        }
+    }
+
     public static IEnumerable<DotNetSdk> EnumerateSDKs(string root)
     {
         var sdkDirectory = Path.Combine(root, "sdk");

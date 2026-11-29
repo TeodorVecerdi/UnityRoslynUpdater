@@ -2,6 +2,16 @@ namespace UnityRoslynUpdater;
 
 internal sealed class UpdateSdkOperation : IUpdateOperation
 {
+    public string? GetUnsupportedReason(UpdateContext context)
+    {
+        // Linking DotNetSdk to the system .NET install replaces everything Unity 7 gets from it,
+        // not just the compiler: the runtime that Bee, the ILPP runner, Burst and the API updater
+        // run on, MSBuild, and the reference pack that scripts are compiled against.
+        return context.IsUnity7OrLater
+            ? "The 'sdk' operation is not supported for Unity 7 and later. It links the editor's whole .NET SDK to the one installed on the machine, but these editors need the SDK they ship with for their own tools and reference assemblies. Use the 'compiler' operation instead, which only replaces the C# compiler."
+            : null;
+    }
+
     public Task ExecuteAsync(UpdateContext context)
     {
         var sdk = context.Sdk;
@@ -31,46 +41,18 @@ internal sealed class UpdateSdkOperation : IUpdateOperation
     {
         var path = Path.Combine(context.EditorDataPath, name);
         var builtInPath = Path.Combine(context.EditorDataPath, "BuiltInDotNetSdk", name);
-        var directory = new DirectoryInfo(path);
+        var isLink = DirectoryLink.IsLink(path);
 
-        if (directory.LinkTarget is not null)
+        if (!Directory.Exists(builtInPath) && (isLink || !Directory.Exists(path)))
         {
-            // The directory IS a symbolic link, meaning we have most likely
-            // patched this installation previously. We'll delete the link so
-            // it can be updated. (A link whose target didn't exist when it was
-            // created may be a file link rather than a directory link.)
-            if (directory.Attributes.HasFlag(FileAttributes.Directory))
-                directory.Delete();
-            else
-                File.Delete(path);
-        }
-        else if (directory.Exists)
-        {
-            // The directory is not a symbolic link, so either we haven't patched
-            // this Unity installation yet, or it was repaired since. We'll move the
-            // directory into the BuiltInDotNetSdk directory, replacing any older
-            // copy from a previous run, so the symbolic link can be created.
-            if (Directory.Exists(builtInPath))
-                Directory.Delete(builtInPath, recursive: true);
+            // Unity doesn't ship with this directory, so there's nothing to redirect.
+            // Older versions of this tool created such links anyway, so remove them.
+            if (isLink)
+                DirectoryLink.Remove(path);
 
-            Directory.CreateDirectory(Path.GetDirectoryName(builtInPath)!);
-            Directory.Move(path, builtInPath);
-        }
-
-        // Unity doesn't ship with this directory, so there's nothing to redirect.
-        // (Older versions of this tool created such links anyway; they were removed above.)
-        if (!Directory.Exists(builtInPath))
             return;
+        }
 
-        try
-        {
-            Directory.CreateSymbolicLink(path, target);
-        }
-        catch
-        {
-            // Don't leave the editor without the directory.
-            Directory.Move(builtInPath, path);
-            throw;
-        }
+        DirectoryLink.Replace(path, builtInPath, target);
     }
 }
