@@ -6,6 +6,7 @@ using UnityRoslynUpdater;
     ("compiler", new UpdateCompilerOperation()),
     ("source-generator", new PatchSourceGeneratorOperation()),
     ("assemblies", new PatchUnityAssembliesOperation()),
+    ("msbuild", new PatchMSBuildSdkOperation()),
     ("docs", new DownloadBclDocumentationOperation()),
 ];
 
