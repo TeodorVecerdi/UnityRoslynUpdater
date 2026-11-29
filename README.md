@@ -24,12 +24,17 @@ Operation | Description
 `source-generator` | Patches Unity's source generator so scripts using file-scoped namespaces are mapped to their classes.
 `assemblies` | Patches Unity assemblies for compatibility with newer C# versions. Unity 6 and earlier only.
 `docs` | Downloads missing BCL documentation for IntelliSense.
+`msbuild` | Makes Unity's MSBuild compilation mode compile against .NET and with the latest C# version by default. Unity 7 and later only, and only applied when asked for with `--only`, see [MSBuild Compilation Mode](#msbuild-compilation-mode).
 
 For example, to only fix file-scoped namespace support on an editor that already ships a recent enough compiler:
 
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a7\Editor" --only source-generator`
 
 Asking for an operation that doesn't apply to the editor (such as `--only sdk` for Unity 7) is an error.
+
+`--restore` undoes the `compiler` and `msbuild` operations instead of applying them (both, or the ones selected with `--only`), which puts back what Unity shipped with:
+
+`UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --restore`
 
 ## Selecting an SDK
 By default, the editor is linked to the newest .NET SDK installed on the machine, including prereleases. Use `--sdk` with a full version or a prefix of one to pick a specific SDK instead (the newest match is used):
@@ -83,7 +88,12 @@ Unity 7000.0 ships with .NET SDK 10.0.303 (MSBuild 18.6). The MSBuild task of th
 
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --sdk 10`
 
-In this mode Unity compiles with C# 9 unless a project sets `LangVersion`, and projects that target .NET Standard 2.1 also need `System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute` for closed hierarchies.
+### Compiling Against .NET
+In Unity 7000.0, this mode compiles every project against .NET Standard 2.1 and with C# 9, whatever the API compatibility level of the project is: packages are pinned to .NET Standard 2.1, and the `ProjectSettings\enablelastdotnet.config` switch for the other projects has no effect. Scripts and packages that need .NET 10 or a newer C# version don't compile. The `msbuild` operation changes these defaults to the .NET version of the editor (`net10.0`) and to `latest`, which is how the default pipeline compiles a project with the .NET API compatibility level. A project that sets `TargetFramework` or `LangVersion` itself keeps its own.
+
+`UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --only compiler,msbuild --sdk 10`
+
+The defaults are those of the MSBuild SDKs `Unity.Sdk` and `Unity.EntryPoint.Sdk`, which Unity ships as NuGet packages in `Editor\Data\MSBuild\sdk-nugets`. The operation doesn't change these packages. It adds patched copies with a higher version next to them (`1.0.128.959536204` next to `1.0.128`), because NuGet extracts a version of a package only once into its global packages folder, and would keep using a copy of the original that it extracted earlier. Unity pins the highest version it finds in the `global.json` of a project the next time it compiles, so that file changes along with the editor. The version is derived from the patched content: the same packages patched by the same version of this tool get the same version on every machine.
 
 # Language Support
 * Working
