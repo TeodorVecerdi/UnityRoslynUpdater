@@ -24,7 +24,7 @@ Operation | Description
 `source-generator` | Patches Unity's source generator so scripts using file-scoped namespaces are mapped to their classes.
 `assemblies` | Patches Unity assemblies for compatibility with newer C# versions. Unity 6 and earlier only.
 `docs` | Downloads missing BCL documentation for IntelliSense.
-`msbuild` | Patches the MSBuild SDKs of Unity's MSBuild compilation mode: .NET and the latest C# version as defaults (Unity 7), and fixes for stale builds and repeated imports. Unity 6.7 and later, and only applied when asked for with `--only`, see [MSBuild Compilation Mode](#msbuild-compilation-mode).
+`msbuild` | Patches the MSBuild SDKs of Unity's MSBuild compilation mode: .NET and the latest C# version as defaults (Unity 7 up to 7000.0.0a22), and fixes for stale builds and repeated imports. Unity 6.7 and later, and only applied when asked for with `--only`, see [MSBuild Compilation Mode](#msbuild-compilation-mode).
 
 For example, to only fix file-scoped namespace support on an editor that already ships a recent enough compiler:
 
@@ -89,7 +89,9 @@ Unity 7000.0 ships with .NET SDK 10.0.303 (MSBuild 18.6). The MSBuild task of th
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --sdk 10`
 
 ### Compiling Against .NET
-In Unity 7000.0, this mode compiles every project against .NET Standard 2.1 and with C# 9, whatever the API compatibility level of the project is: packages are pinned to .NET Standard 2.1, and the `ProjectSettings\enablelastdotnet.config` switch for the other projects has no effect. Scripts and packages that need .NET 10 or a newer C# version don't compile. The `msbuild` operation changes these defaults to the .NET version of the editor (`net10.0`) and to `latest`, which is how the default pipeline compiles a project with the .NET API compatibility level. A project that sets `TargetFramework` or `LangVersion` itself keeps its own.
+From 7000.0.0a23, where MSBuild is the default compilation for scripts, the SDKs take the target framework and the C# version from the API compatibility level of the project themselves, and the `msbuild` operation leaves them alone. It still applies the fixes described in the sections below.
+
+Up to 7000.0.0a22, this mode compiles every project against .NET Standard 2.1 and with C# 9, whatever the API compatibility level of the project is: packages are pinned to .NET Standard 2.1, and the `ProjectSettings\enablelastdotnet.config` switch for the other projects has no effect. Scripts and packages that need .NET 10 or a newer C# version don't compile. On those versions the `msbuild` operation changes these defaults to the .NET version of the editor (`net10.0`) and to `latest`, which is how the default pipeline compiles a project with the .NET API compatibility level. A project that sets `TargetFramework` or `LangVersion` itself keeps its own.
 
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --only compiler,msbuild --sdk 10`
 
