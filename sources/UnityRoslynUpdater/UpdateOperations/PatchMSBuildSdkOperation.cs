@@ -21,6 +21,11 @@ namespace UnityRoslynUpdater;
 /// only reached a project once something else made it compile.
 /// </item>
 /// <item>
+/// A change to the files that the editor generates for every project (scripting defines,
+/// references, analyzers) rebuilds every project, for the same reason: switching to a build
+/// profile with other defines compiled with the earlier ones until the editor was restarted.
+/// </item>
+/// <item>
 /// SDKs that import the generated reference imports of every project into every project
 /// (Unity 6.7) import those of the project alone, as later SDKs do. Every project got the
 /// analyzers and settings that any assembly definition hands to its referencers, and each
@@ -92,6 +97,7 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
             changes.Add("UnityProject.Build.targets is imported into every project outside a package, after the project's own content");
 
         changes.Add("a change to UnityProject.Build.props or UnityProject.Build.targets rebuilds the projects that import them");
+        changes.Add("a change to the scripting defines, references or analyzers that the editor generates rebuilds every project");
 
         if (scopeImports)
             changes.Add("a project imports its own generated reference imports instead of those of every project");
@@ -378,6 +384,17 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
             """<ItemGroup Condition="'$(CurrentPackageName)' == ''">""",
             """  <_PropsAndTargetsThatCanInvalidateTheBuild Include="$(SolutionDir)UnityProject.Build.props" Condition="Exists('$(SolutionDir)UnityProject.Build.props')"/>""",
             """  <_PropsAndTargetsThatCanInvalidateTheBuild Include="$(SolutionDir)UnityProject.Build.targets" Condition="Exists('$(SolutionDir)UnityProject.Build.targets')"/>""",
+            "</ItemGroup>",
+            //
+            // The same holds for the files that the editor generates for every project, packages
+            // included: the scripting defines, the references, the analyzers. The editor starts a
+            // compilation after it has rewritten one, for example when the active build profile
+            // changes the defines, and that compilation used the earlier content until the editor
+            // was restarted. The editor only writes a file whose content changes, so a compilation
+            // or a restart without such a change builds no more than before.
+            //
+            "<ItemGroup>",
+            """  <_PropsAndTargetsThatCanInvalidateTheBuild Include="$(SolutionDir)Library/MSBuild/UnityProps/Common/*.props"/>""",
             "</ItemGroup>",
         ]);
     }

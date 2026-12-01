@@ -98,6 +98,8 @@ The defaults are those of the MSBuild SDKs `Unity.Sdk` and `Unity.EntryPoint.Sdk
 ### Changes to UnityProject.Build.props
 Unity only builds a project whose inputs are newer than its outputs, and `UnityProject.Build.props` and `UnityProject.Build.targets`, which configure every project that isn't in a package, are not among those inputs. After a change to one of them nothing is built, and a project that is built for another reason gets the new settings while the others keep the old ones, until the editor is restarted. The `msbuild` operation makes the two files inputs of every project that imports them, so a change rebuilds those projects with the next compilation.
 
+The files that the editor generates for every project (`Library/MSBuild/UnityProps/Common/*.props`: the scripting defines, the references, the analyzers) have the same problem. Switching to a build profile with other scripting defines, for example, starts a compilation that still uses the earlier defines, and only a restart of the editor applies the new ones. The operation makes those files inputs of every project as well. The editor only writes one of them when its content changes, so nothing more is built otherwise.
+
 MSBuild evaluates a project again only when a file that it imports has changed. A condition that depends on something else, such as `Exists('some file')`, keeps its earlier result. With the operation applied, saving `UnityProject.Build.props` again is enough to have such conditions read anew.
 
 ### Opening the Project in an IDE
