@@ -11,9 +11,9 @@ namespace UnityRoslynUpdater;
 /// with (Unity.Sdk and Unity.EntryPoint.Sdk), which the editor ships as NuGet packages:
 /// <list type="bullet">
 /// <item>
-/// Unity 7: projects compile the way the default pipeline can, against .NET instead of
-/// .NET Standard 2.1, and with the latest language version instead of C# 9. Both are
-/// defaults of the SDKs.
+/// Unity 7 up to 7000.0.0a22: projects compile the way the default pipeline can, against
+/// .NET instead of .NET Standard 2.1, and with the latest language version instead of C# 9.
+/// Both are defaults of the SDKs. Later SDKs follow the API compatibility level themselves.
 /// </item>
 /// <item>
 /// A change to UnityProject.Build.props or UnityProject.Build.targets rebuilds the projects
@@ -56,8 +56,6 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
     {
         var feedPath = GetFeedPath(context);
 
-        // Unity 6 runs scripts on Mono: its projects keep targeting .NET Standard 2.1.
-        var targetFramework = context.IsUnity7OrLater ? GetTargetFramework(context) : null;
 
         //
         // The packages can't be patched in place. MSBuild doesn't read them from the editor:
@@ -78,12 +76,23 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
                 throw new UpdateException($"Could not find {required}.{version}.nupkg in {feedPath}.");
         }
 
-        // Both SDKs import the generated files the same way, so both are changed or neither is.
         var unitySdkPath = Path.Combine(feedPath, $"Unity.Sdk.{version}.nupkg");
+        var unitySdkTargets = ReadEntryText(unitySdkPath, "Sdk/Sdk.targets");
+
+        //
+        // Unity 6 runs scripts on Mono: its projects keep targeting .NET Standard 2.1. In Unity 7
+        // the SDKs pinned that framework and C# 9 up to 1.0.128 (7000.0.0a22). Later ones take
+        // both from the API compatibility level of the project, as the default pipeline does,
+        // and are left alone.
+        //
+        var frameworkFollowsSettings = unitySdkTargets.Contains("UnityRuntimeTargetFramework", StringComparison.Ordinal);
+        var targetFramework = context.IsUnity7OrLater && !frameworkFollowsSettings ? GetTargetFramework(context) : null;
+
+        // Both SDKs import the generated files the same way, so both are changed or neither is.
         var scopeImports = AllGeneratedCommonImportsRegex().IsMatch(ReadEntryText(unitySdkPath, "Sdk/Sdk.props"));
 
         // Later SDKs import UnityProject.Build.targets themselves.
-        var importProjectTargets = !ReadEntryText(unitySdkPath, "Sdk/Sdk.targets").Contains("UnityProject.Build.targets", StringComparison.Ordinal);
+        var importProjectTargets = !unitySdkTargets.Contains("UnityProject.Build.targets", StringComparison.Ordinal);
 
         // The folder of the build tasks is named after the .NET version that MSBuild runs on.
         var addTasksFallback = TryReadEntryText(unitySdkPath, "Sdk/Tasks.props") is { } tasksProps && NetFrameworkTasksFolderRegex().Count(tasksProps) == 1;
