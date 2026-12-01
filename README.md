@@ -72,7 +72,7 @@ Unity doesn't notice that its compiler changed. Scripts that were already compil
 ## Using C# 15
 Since Unity 7 compiles with `-langversion:latest`, linking the compiler of the .NET 11 SDK makes C# 15 the language version of every assembly, including Unity's packages. No `csc.rsp` is needed.
 
-The compiler of a .NET 10 SDK keeps `latest` at C# 14. The one of .NET SDK 10.0.403 (Roslyn 5.9) does know the C# 15 features (unions, closed hierarchies, extension indexers, labeled `break` and `continue`), as preview features: enable them per assembly with `-langversion:preview` in `csc.rsp`. This also enables whatever else is in preview in that compiler, such as stricter rules for `unsafe` code.
+The compiler of a .NET 10 SDK keeps `latest` at C# 14. The one of .NET SDK 10.0.403 (Roslyn 5.9) does know the C# 15 features (unions, closed hierarchies, extension indexers, labeled `break` and `continue`), as preview features: enable them per assembly with `-langversion:preview` in `csc.rsp`. This also enables whatever else is in preview in that compiler, such as pointer declarations and `fixed` outside an unsafe context.
 
 Some C# 15 features need types that .NET 10 doesn't have. Until they are available, declare them in your own code:
 
@@ -136,9 +136,16 @@ Warnings of earlier builds are replayed for projects that are not built again. A
 Feature | Status
 -|-
 [Collection expression arguments](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#collection-expression-arguments) | Working
-[Union types](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#union-types) | Working
-[Closed hierarchies](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#closed-hierarchies) | Working
+[Union types](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#union-types) | PolySharp
+[Closed hierarchies](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#closed-hierarchies) | PolySharp
+[Extension indexers](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#extension-indexers) | Working
+[Labeled break and continue](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#labeled-break-and-continue) | Working
+[Non-virtual static interface members on older runtimes](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#non-virtual-static-interface-members-on-older-runtimes) | Working
 [Memory safety](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-15#memory-safety) | Working
+
+Union types and closed hierarchies need the types listed under [Using C# 15](#using-c-15), which you declare yourself.
+
+Memory safety: the pointer relaxations and the `unsafe(...)` expression work with the preview language version. The updated rules, where an `unsafe` member has to be used from an unsafe context, are a separate opt-in: `-features:updated-memory-safety-rules` in `csc.rsp`. The compiler embeds `MemorySafetyRulesAttribute` itself, so no type has to be declared. In Unity 6.7 an assembly can't be compiled with them, though: the code that Unity's serialization source generator adds to the assembly calls one of its own `unsafe` methods from a safe context (CS9362).
 
 
 ## C# 14
