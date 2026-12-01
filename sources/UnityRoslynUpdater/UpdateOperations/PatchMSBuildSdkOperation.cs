@@ -80,6 +80,9 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
         // Later SDKs import UnityProject.Build.targets themselves.
         var importProjectTargets = !ReadEntryText(unitySdkPath, "Sdk/Sdk.targets").Contains("UnityProject.Build.targets", StringComparison.Ordinal);
 
+        // The folder of the build tasks is named after the .NET version that MSBuild runs on.
+        var addTasksFallback = TryReadEntryText(unitySdkPath, "Sdk/Tasks.props") is { } tasksProps && NetFrameworkTasksFolderRegex().Count(tasksProps) == 1;
+
         var changes = new List<string>();
 
         if (targetFramework is not null)
@@ -93,12 +96,15 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
         if (scopeImports)
             changes.Add("a project imports its own generated reference imports instead of those of every project");
 
+        if (addTasksFallback)
+            changes.Add("an IDE that runs MSBuild on a newer .NET than the editor's loads the build tasks that the SDK has");
+
         var packages = new List<(string Id, List<PackageEntry> Entries)>();
 
         foreach (var path in Directory.EnumerateFiles(feedPath, $"*.{version}.nupkg").Order(StringComparer.OrdinalIgnoreCase))
         {
             var id = Path.GetFileName(path)[..^$".{version}.nupkg".Length];
-            packages.Add((id, ReadPatchedEntries(id, path, targetFramework, scopeImports, importProjectTargets)));
+            packages.Add((id, ReadPatchedEntries(id, path, targetFramework, scopeImports, importProjectTargets, addTasksFallback)));
         }
 
         // The fourth version component is derived from the patched content. The same patch of
@@ -185,6 +191,13 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
     [GeneratedRegex("""^(?<indent>[ \t]*)<Import Project="\$\(BaseIntermediateOutputPath\)Generated/\*\.targets"\s*/>""", RegexOptions.Multiline)]
     private static partial Regex GeneratedProjectTargetsImportRegex();
 
+    // The last of the lines in Tasks.props that pick the folder of the build tasks.
+    [GeneratedRegex("""^(?<indent>[ \t]*)<_UnityTasksSubDir Condition="'\$\(MSBuildRuntimeType\)' != 'Core'">netfx</_UnityTasksSubDir>""", RegexOptions.Multiline)]
+    private static partial Regex NetFrameworkTasksFolderRegex();
+
+    [GeneratedRegex(@"^Sdk/tasks/(net\d+\.\d+)/")]
+    private static partial Regex TasksFolderRegex();
+
     private static string GetFeedPath(UpdateContext context)
     {
         return Path.Combine(context.EditorDataPath, "MSBuild", "sdk-nugets");
@@ -236,10 +249,18 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
     private sealed record PackageEntry(string Name, byte[] Content, DateTimeOffset LastWriteTime);
 
     /// <summary>Reads the files of a package, with its Sdk.props and Sdk.targets patched.</summary>
-    private static List<PackageEntry> ReadPatchedEntries(string id, string path, string? targetFramework, bool scopeImports, bool importProjectTargets)
+    private static List<PackageEntry> ReadPatchedEntries(string id, string path, string? targetFramework, bool scopeImports, bool importProjectTargets, bool addTasksFallback)
     {
         var entries = new List<PackageEntry>();
         using var archive = ZipFile.OpenRead(path);
+
+        // The newest .NET that the package has build tasks for (Sdk/tasks/net10.0/...).
+        var tasksFolder = archive.Entries
+            .Select(entry => TasksFolderRegex().Match(entry.FullName))
+            .Where(match => match.Success)
+            .Select(match => match.Groups[1].Value)
+            .Distinct()
+            .MaxBy(name => Version.Parse(name["net".Length..]));
 
         foreach (var entry in archive.Entries)
         {
@@ -254,6 +275,7 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
             {
                 ("Unity.Sdk", "Sdk/Sdk.props") => PatchText(bytes, text => PatchUnitySdkProps(text, targetFramework, scopeImports)),
                 ("Unity.Sdk", "Sdk/Sdk.targets") when scopeImports || importProjectTargets => PatchText(bytes, text => PatchUnitySdkTargets(text, scopeImports, importProjectTargets)),
+                ("Unity.Sdk", "Sdk/Tasks.props") when addTasksFallback && tasksFolder is not null => PatchText(bytes, text => PatchUnitySdkTasksProps(text, tasksFolder)),
                 ("Unity.EntryPoint.Sdk", "Sdk/Sdk.props") => PatchText(bytes, text => PatchEntryPointSdkProps(text, targetFramework, scopeImports)),
                 _ => bytes,
             };
@@ -266,13 +288,36 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
 
     private static string ReadEntryText(string path, string entryName)
     {
+        return TryReadEntryText(path, entryName)
+            ?? throw new UpdateException($"Could not find {entryName} in {path}. The MSBuild SDKs of this Unity version are not supported.");
+    }
+
+    private static string? TryReadEntryText(string path, string entryName)
+    {
         using var archive = ZipFile.OpenRead(path);
 
-        var entry = archive.GetEntry(entryName)
-            ?? throw new UpdateException($"Could not find {entryName} in {path}. The MSBuild SDKs of this Unity version are not supported.");
+        if (archive.GetEntry(entryName) is not { } entry)
+            return null;
 
         using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
         return reader.ReadToEnd();
+    }
+
+    //
+    // Unity.Sdk loads its build tasks from the folder named after the .NET version that MSBuild
+    // runs on, and ships that folder for the .NET of the editor alone. An IDE that runs MSBuild
+    // on a newer .NET then fails to load them (MSB4062 for every project with an IL post
+    // processor). Tasks built for an older .NET load in a newer one, so the folder that exists is
+    // used instead. Unity's own builds are not affected: they find their folder.
+    //
+    private static string PatchUnitySdkTasksProps(string props, string tasksFolder)
+    {
+        return ReplaceLine(props, NetFrameworkTasksFolderRegex(), "the tasks folder for .NET Framework in Unity.Sdk", match =>
+        [
+            match.Value.TrimStart(),
+            "<!-- An IDE can run MSBuild on a newer .NET than the one that Unity ships its tasks for. -->",
+            $"""<_UnityTasksSubDir Condition="'$(MSBuildRuntimeType)' == 'Core' And !Exists('$(MSBuildThisFileDirectory)tasks/$(_UnityTasksSubDir)/')">{tasksFolder}</_UnityTasksSubDir>""",
+        ]);
     }
 
     private static byte[] CreatePackage(string id, List<PackageEntry> entries, Version version, Version patchedVersion, List<string> changes)

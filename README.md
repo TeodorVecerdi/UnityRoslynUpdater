@@ -100,6 +100,9 @@ Unity only builds a project whose inputs are newer than its outputs, and `UnityP
 
 MSBuild evaluates a project again only when a file that it imports has changed. A condition that depends on something else, such as `Exists('some file')`, keeps its earlier result. With the operation applied, saving `UnityProject.Build.props` again is enough to have such conditions read anew.
 
+### Opening the Project in an IDE
+`Unity.Sdk` loads its build tasks from a folder named after the .NET version that MSBuild runs on, and ships that folder only for the .NET of the editor. An IDE that loads the projects with a newer .NET SDK (the `global.json` that Unity writes allows it) reports `MSB4062: The "ILPostProcessingTask" task could not be loaded` for every project with an IL post processor. The patched SDK falls back to the folder that exists.
+
 ### Unity 6.7
 Unity 6.7 has the MSBuild compilation mode as well (`-enable-msbuild`), with older SDKs. The operation doesn't change what its projects target: scripts run on Mono there, and keep compiling against .NET Standard 2.1. It applies the change above and two more.
 
