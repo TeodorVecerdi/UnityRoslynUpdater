@@ -101,9 +101,17 @@ Unity only builds a project whose inputs are newer than its outputs, and `UnityP
 MSBuild evaluates a project again only when a file that it imports has changed. A condition that depends on something else, such as `Exists('some file')`, keeps its earlier result. With the operation applied, saving `UnityProject.Build.props` again is enough to have such conditions read anew.
 
 ### Unity 6.7
-Unity 6.7 has the MSBuild compilation mode as well (`-enable-msbuild`), with older SDKs. The operation doesn't change what its projects target: scripts run on Mono there, and keep compiling against .NET Standard 2.1. It applies the change above and one more.
+Unity 6.7 has the MSBuild compilation mode as well (`-enable-msbuild`), with older SDKs. The operation doesn't change what its projects target: scripts run on Mono there, and keep compiling against .NET Standard 2.1. It applies the change above and two more.
 
-`Unity.Sdk` 1.0.80 imports the files that Unity generates for all projects into every project. Each of them hands the settings of an assembly definition (its analyzers, rule sets and additional files) to the projects that reference it, so every project gets those of every assembly, and each build reports the repeated imports with thousands of `MSB4011` warnings. The patched SDK imports the file of the project itself, as the SDKs of Unity 7 do.
+`Unity.Sdk` 1.0.80 imports `UnityProject.Build.props` but not `UnityProject.Build.targets`. The patched SDK imports it where the SDKs of Unity 7 do: after the content of the project and the files that Unity generates for it, and before `UpmProjectReference` items become project references. That is the place to change what an assembly definition's project references, for example to point the reference that an assembly definition has to a hand-written project at that project:
+
+```xml
+<UpmProjectReference Update="MyGame.Database.gen.csproj">
+  <_HintPath>$(SolutionDir)Assets/Scripts/MyGame.Database/MyGame.Database.csproj</_HintPath>
+</UpmProjectReference>
+```
+
+`Unity.Sdk` 1.0.80 also imports the files that Unity generates for all projects into every project. Each of them hands the settings of an assembly definition (its analyzers, rule sets and additional files) to the projects that reference it, so every project gets those of every assembly, and each build reports the repeated imports with thousands of `MSB4011` warnings. The patched SDK imports the file of the project itself, as the SDKs of Unity 7 do.
 
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\6000.7.0b11\Editor" --only msbuild`
 

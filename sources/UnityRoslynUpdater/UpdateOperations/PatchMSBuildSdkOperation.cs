@@ -74,12 +74,19 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
         }
 
         // Both SDKs import the generated files the same way, so both are changed or neither is.
-        var scopeImports = AllGeneratedCommonImportsRegex().IsMatch(ReadEntryText(Path.Combine(feedPath, $"Unity.Sdk.{version}.nupkg"), "Sdk/Sdk.props"));
+        var unitySdkPath = Path.Combine(feedPath, $"Unity.Sdk.{version}.nupkg");
+        var scopeImports = AllGeneratedCommonImportsRegex().IsMatch(ReadEntryText(unitySdkPath, "Sdk/Sdk.props"));
+
+        // Later SDKs import UnityProject.Build.targets themselves.
+        var importProjectTargets = !ReadEntryText(unitySdkPath, "Sdk/Sdk.targets").Contains("UnityProject.Build.targets", StringComparison.Ordinal);
 
         var changes = new List<string>();
 
         if (targetFramework is not null)
             changes.Add($"projects target {targetFramework} and the latest C# version by default");
+
+        if (importProjectTargets)
+            changes.Add("UnityProject.Build.targets is imported into every project outside a package, after the project's own content");
 
         changes.Add("a change to UnityProject.Build.props or UnityProject.Build.targets rebuilds the projects that import them");
 
@@ -91,7 +98,7 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
         foreach (var path in Directory.EnumerateFiles(feedPath, $"*.{version}.nupkg").Order(StringComparer.OrdinalIgnoreCase))
         {
             var id = Path.GetFileName(path)[..^$".{version}.nupkg".Length];
-            packages.Add((id, ReadPatchedEntries(id, path, targetFramework, scopeImports)));
+            packages.Add((id, ReadPatchedEntries(id, path, targetFramework, scopeImports, importProjectTargets)));
         }
 
         // The fourth version component is derived from the patched content. The same patch of
@@ -175,6 +182,9 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
     [GeneratedRegex("""^(?<indent>[ \t]*)<Import Project="\$\(SolutionDir\)UnityProject\.Build\.props" Condition="[^"]*"\s*/>""", RegexOptions.Multiline)]
     private static partial Regex ProjectBuildPropsImportRegex();
 
+    [GeneratedRegex("""^(?<indent>[ \t]*)<Import Project="\$\(BaseIntermediateOutputPath\)Generated/\*\.targets"\s*/>""", RegexOptions.Multiline)]
+    private static partial Regex GeneratedProjectTargetsImportRegex();
+
     private static string GetFeedPath(UpdateContext context)
     {
         return Path.Combine(context.EditorDataPath, "MSBuild", "sdk-nugets");
@@ -226,7 +236,7 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
     private sealed record PackageEntry(string Name, byte[] Content, DateTimeOffset LastWriteTime);
 
     /// <summary>Reads the files of a package, with its Sdk.props and Sdk.targets patched.</summary>
-    private static List<PackageEntry> ReadPatchedEntries(string id, string path, string? targetFramework, bool scopeImports)
+    private static List<PackageEntry> ReadPatchedEntries(string id, string path, string? targetFramework, bool scopeImports, bool importProjectTargets)
     {
         var entries = new List<PackageEntry>();
         using var archive = ZipFile.OpenRead(path);
@@ -243,7 +253,7 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
             bytes = (id, entry.FullName) switch
             {
                 ("Unity.Sdk", "Sdk/Sdk.props") => PatchText(bytes, text => PatchUnitySdkProps(text, targetFramework, scopeImports)),
-                ("Unity.Sdk", "Sdk/Sdk.targets") when scopeImports => PatchText(bytes, PatchUnitySdkTargets),
+                ("Unity.Sdk", "Sdk/Sdk.targets") when scopeImports || importProjectTargets => PatchText(bytes, text => PatchUnitySdkTargets(text, scopeImports, importProjectTargets)),
                 ("Unity.EntryPoint.Sdk", "Sdk/Sdk.props") => PatchText(bytes, text => PatchEntryPointSdkProps(text, targetFramework, scopeImports)),
                 _ => bytes,
             };
@@ -327,15 +337,37 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
         ]);
     }
 
-    // The files that mark an assembly as editor-only (*.comp.targets) still apply to every project.
-    private static string PatchUnitySdkTargets(string targets)
+    private static string PatchUnitySdkTargets(string targets, bool scopeImports, bool importProjectTargets)
     {
-        return ReplaceLine(targets, AllGeneratedCommonImportsRegex(), "the import of the generated targets files in Unity.Sdk", _ =>
-        [
-            $"""<Import Project="{GeneratedCommonPath}*.comp.targets" Condition="{NotRestoring}"/>""",
-            OwnGeneratedImport("$(MSBuildProjectName).ProjectReferenceImports.targets"),
-            OwnGeneratedImport("UnityPackages.targets"),
-        ]);
+        // The files that mark an assembly as editor-only (*.comp.targets) still apply to every project.
+        if (scopeImports)
+        {
+            targets = ReplaceLine(targets, AllGeneratedCommonImportsRegex(), "the import of the generated targets files in Unity.Sdk", _ =>
+            [
+                $"""<Import Project="{GeneratedCommonPath}*.comp.targets" Condition="{NotRestoring}"/>""",
+                OwnGeneratedImport("$(MSBuildProjectName).ProjectReferenceImports.targets"),
+                OwnGeneratedImport("UnityPackages.targets"),
+            ]);
+        }
+
+        //
+        // Imported where Unity.Sdk 1.0.128 imports it: after the files that Unity generates, and
+        // before the SDK turns UpmProjectReference items into project references. A project can
+        // then still change those items, for example to point the reference that an assembly
+        // definition has to a hand-written project at that project.
+        //
+        if (importProjectTargets)
+        {
+            targets = ReplaceLine(targets, GeneratedProjectTargetsImportRegex(), "the import of the generated targets of a project in Unity.Sdk", match =>
+            [
+                match.Value.TrimStart(),
+                "",
+                "<!-- We only import Project Extensions for none packages -->",
+                """<Import Project="$(SolutionDir)UnityProject.Build.targets" Condition="'$(CurrentPackageName)' == '' and Exists('$(SolutionDir)UnityProject.Build.targets')"/>""",
+            ]);
+        }
+
+        return targets;
     }
 
     private static string PatchEntryPointSdkProps(string props, string? targetFramework, bool scopeImports)
@@ -378,7 +410,7 @@ internal sealed partial class PatchMSBuildSdkOperation : IUpdateOperation
         return regex.Replace(text, match =>
         {
             var indent = match.Groups["indent"].Value;
-            return string.Join(newLine, getLines(match).Select(line => indent + line));
+            return string.Join(newLine, getLines(match).Select(line => line.Length == 0 ? line : indent + line));
         });
     }
 
