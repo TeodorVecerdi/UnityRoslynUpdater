@@ -24,7 +24,7 @@ Operation | Description
 `source-generator` | Patches Unity's source generator so scripts using file-scoped namespaces are mapped to their classes.
 `assemblies` | Patches Unity assemblies for compatibility with newer C# versions. Unity 6 and earlier only.
 `docs` | Downloads missing BCL documentation for IntelliSense.
-`msbuild` | Makes Unity's MSBuild compilation mode compile against .NET and with the latest C# version by default. Unity 7 and later only, and only applied when asked for with `--only`, see [MSBuild Compilation Mode](#msbuild-compilation-mode).
+`msbuild` | Patches the MSBuild SDKs of Unity's MSBuild compilation mode: .NET and the latest C# version as defaults (Unity 7), and fixes for stale builds and repeated imports. Unity 6.7 and later, and only applied when asked for with `--only`, see [MSBuild Compilation Mode](#msbuild-compilation-mode).
 
 For example, to only fix file-scoped namespace support on an editor that already ships a recent enough compiler:
 
@@ -94,6 +94,20 @@ In Unity 7000.0, this mode compiles every project against .NET Standard 2.1 and 
 `UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\7000.0.0a22\Editor" --only compiler,msbuild --sdk 10`
 
 The defaults are those of the MSBuild SDKs `Unity.Sdk` and `Unity.EntryPoint.Sdk`, which Unity ships as NuGet packages in `Editor\Data\MSBuild\sdk-nugets`. The operation doesn't change these packages. It adds patched copies with a higher version next to them (`1.0.128.959536204` next to `1.0.128`), because NuGet extracts a version of a package only once into its global packages folder, and would keep using a copy of the original that it extracted earlier. Unity pins the highest version it finds in the `global.json` of a project the next time it compiles, so that file changes along with the editor. The version is derived from the patched content: the same packages patched by the same version of this tool get the same version on every machine.
+
+### Changes to UnityProject.Build.props
+Unity only builds a project whose inputs are newer than its outputs, and `UnityProject.Build.props` and `UnityProject.Build.targets`, which configure every project that isn't in a package, are not among those inputs. After a change to one of them nothing is built, and a project that is built for another reason gets the new settings while the others keep the old ones, until the editor is restarted. The `msbuild` operation makes the two files inputs of every project that imports them, so a change rebuilds those projects with the next compilation.
+
+MSBuild evaluates a project again only when a file that it imports has changed. A condition that depends on something else, such as `Exists('some file')`, keeps its earlier result. With the operation applied, saving `UnityProject.Build.props` again is enough to have such conditions read anew.
+
+### Unity 6.7
+Unity 6.7 has the MSBuild compilation mode as well (`-enable-msbuild`), with older SDKs. The operation doesn't change what its projects target: scripts run on Mono there, and keep compiling against .NET Standard 2.1. It applies the change above and one more.
+
+`Unity.Sdk` 1.0.80 imports the files that Unity generates for all projects into every project. Each of them hands the settings of an assembly definition (its analyzers, rule sets and additional files) to the projects that reference it, so every project gets those of every assembly, and each build reports the repeated imports with thousands of `MSB4011` warnings. The patched SDK imports the file of the project itself, as the SDKs of Unity 7 do.
+
+`UnityRoslynUpdater.exe "C:\Program Files\Unity\Hub\Editor\6000.7.0b11\Editor" --only msbuild`
+
+Warnings of earlier builds are replayed for projects that are not built again. After applying the operation, close the editor and delete `Library\MSBuild\ProjectCache\Debug.unity.build.cache` and `Debug.unity.buildresult.cache` of the project.
 
 # Language Support
 * Working
